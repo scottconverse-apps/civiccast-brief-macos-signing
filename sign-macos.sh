@@ -106,7 +106,7 @@ grep -Fx "Authority=$APP_IDENTITY" "$EVIDENCE/app-signature-details.txt" >/dev/n
 grep -Fx "TeamIdentifier=$APPLE_TEAM_ID" "$EVIDENCE/app-signature-details.txt" >/dev/null || fail 'app bundle team mismatch'
 grep -E '^Timestamp=.' "$EVIDENCE/app-signature-details.txt" >/dev/null || fail 'app timestamp missing'
 mkdir -p "$SIGNED_DIR"
-PKG_BASENAME="CivicCast-Brief-$VERSION-arm64-${SOURCE_HEAD:0:9}.pkg"
+PKG_BASENAME="CivicCast-Brief-$VERSION-arm64.pkg"
 SIGNED_PKG="$SIGNED_DIR/$PKG_BASENAME"
 productbuild --component "$APP_DIR" /Applications --identifier org.civiccastbrief.operator --version "$VERSION" --sign "$INSTALLER_IDENTITY" --keychain "$KEYCHAIN" --timestamp "$SIGNED_PKG"
 

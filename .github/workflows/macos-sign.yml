@@ -63,6 +63,11 @@ jobs:
           unset PYTHONPATH PYTHONHOME VIRTUAL_ENV
           export PATH="/Applications/CivicCast Brief.app/Contents/Resources/tools:$PATH"
           py='/Applications/CivicCast Brief.app/Contents/Resources/runtime/bin/python3.12'
+          cli='/Applications/CivicCast Brief.app/Contents/MacOS/civiccast-brief'
+          expected_version=$(jq -er '.package_version' "$RUNNER_TEMP/signed/BUILD-PROVENANCE.json")
+          version_output=$("$cli" --version)
+          printf '%s\n' "$version_output" > "$RUNNER_TEMP/signing-evidence/installed-version.txt"
+          test "${version_output##* }" = "$expected_version"
           "$py" source/ops/native/launch-acceptance.py --out "$RUNNER_TEMP/signing-evidence/installed-launch"
           codesign --verify --deep --strict --verbose=4 '/Applications/CivicCast Brief.app'
           cd "$RUNNER_TEMP/signed"
