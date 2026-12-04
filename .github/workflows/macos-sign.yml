@@ -58,7 +58,7 @@ jobs:
           set -euo pipefail
           pkg=$(find "$RUNNER_TEMP/signed" -maxdepth 1 -name '*.pkg' -type f)
           test -n "$pkg"
-          sudo installer -pkg "$pkg" -target / > "$RUNNER_TEMP/signing-evidence/install.log" 2>&1
+          sudo installer -pkg "$pkg" -target / 2>&1 | tee "$RUNNER_TEMP/signing-evidence/install.log"
           export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
           unset PYTHONPATH PYTHONHOME VIRTUAL_ENV
           export PATH="/Applications/CivicCast Brief.app/Contents/Resources/tools:$PATH"
