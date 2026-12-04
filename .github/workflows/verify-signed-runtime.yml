@@ -1,0 +1,94 @@
+name: Verify exact signed CivicCast Brief native runtime
+on:
+  workflow_dispatch:
+    inputs:
+      signing_run_id:
+        description: Successful macos-sign.yml run whose exact artifact is tested
+        required: true
+        type: string
+      source_tag:
+        description: Public source tag recorded in the signed artifact
+        required: true
+        type: string
+      expected_source_commit:
+        description: Exact reviewed source commit
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  installed-runtime:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - name: Checkout signed candidate's tagged source helpers
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: scottconverse/civiccast-brief
+          ref: refs/tags/${{ inputs.source_tag }}
+          path: source
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Download and bind exact successful signing artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNING_RUN_ID: ${{ inputs.signing_run_id }}
+          SOURCE_TAG: ${{ inputs.source_tag }}
+          EXPECTED_COMMIT: ${{ inputs.expected_source_commit }}
+        run: |
+          set -euo pipefail
+          [[ "$SIGNING_RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$EXPECTED_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git -C source rev-parse HEAD)" = "$EXPECTED_COMMIT"
+          test "$(git -C source rev-parse "refs/tags/${SOURCE_TAG}^{commit}")" = "$EXPECTED_COMMIT"
+          mkdir -p "$RUNNER_TEMP/evidence"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SIGNING_RUN_ID" > "$RUNNER_TEMP/evidence/signing-run.json"
+          jq -e '.status == "completed" and .conclusion == "success" and .event == "workflow_dispatch" and (.path | startswith(".github/workflows/macos-sign.yml"))' "$RUNNER_TEMP/evidence/signing-run.json"
+          gh run download "$SIGNING_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "CivicCast-Brief-$SOURCE_TAG-arm64-signed" --dir "$RUNNER_TEMP/signed-input"
+          jq -e --arg commit "$EXPECTED_COMMIT" --arg ref "refs/tags/$SOURCE_TAG" '.source_repository == "scottconverse/civiccast-brief" and .source_commit == $commit and .source_ref == $ref and .architecture == "arm64" and .notarization_status == "Accepted" and .signed_macho_count > 0' "$RUNNER_TEMP/signed-input/BUILD-PROVENANCE.json"
+          cd "$RUNNER_TEMP/signed-input"
+          test "$(find . -maxdepth 1 -type f -name '*.pkg' | wc -l | tr -d ' ')" = 1
+          shasum -a 256 -c SHA256SUMS.txt
+          cp SHA256SUMS.txt BUILD-PROVENANCE.json "$RUNNER_TEMP/evidence/"
+      - name: Install exact notarized package
+        run: |
+          set -euo pipefail
+          pkg=$(find "$RUNNER_TEMP/signed-input" -maxdepth 1 -type f -name '*.pkg')
+          pkgutil --check-signature "$pkg" > "$RUNNER_TEMP/evidence/package-signature.txt" 2>&1
+          grep -F 'Developer ID Installer: SCOTT GREGORY CONVERSE (NMXX76RGFN)' "$RUNNER_TEMP/evidence/package-signature.txt"
+          spctl -a -vvv -t install "$pkg" > "$RUNNER_TEMP/evidence/gatekeeper.txt" 2>&1
+          grep -Fx 'source=Notarized Developer ID' "$RUNNER_TEMP/evidence/gatekeeper.txt"
+          xcrun stapler validate "$pkg" > "$RUNNER_TEMP/evidence/staple-validation.txt" 2>&1
+          sudo installer -pkg "$pkg" -target / 2>&1 | tee "$RUNNER_TEMP/evidence/install.log"
+          test "$(uname -m)" = arm64
+          test -z "$(find '/Applications/CivicCast Brief.app' \( -type f -o -type d \) -perm +222 -print -quit)"
+      - name: Exercise affected signed Python and media subprocess paths
+        env:
+          EXPECTED_COMMIT: ${{ inputs.expected_source_commit }}
+        run: |
+          set -euo pipefail
+          export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
+          unset PYTHONPATH PYTHONHOME VIRTUAL_ENV
+          export PATH="/Applications/CivicCast Brief.app/Contents/Resources/tools:$PATH"
+          app='/Applications/CivicCast Brief.app'
+          py="$app/Contents/Resources/runtime/bin/python3.12"
+          test "$(cat "$app/Contents/Resources/CANDIDATE.txt")" = "$EXPECTED_COMMIT"
+          codesign --verify --deep --strict --verbose=4 "$app" > "$RUNNER_TEMP/evidence/codesign-before.txt" 2>&1
+          "$py" source/ops/native/acceptance.py --out "$RUNNER_TEMP/evidence/operator" --source source/ops/native/meeting-source --published-source source/ops/native/published-source > "$RUNNER_TEMP/evidence/operator.log" 2>&1
+          jq -e '.passed == true and .steps.spoken_episode.status == "passed" and .steps.secure_credentials.status == "not_requested"' "$RUNNER_TEMP/evidence/operator/summary.json"
+          "$py" source/ops/native/transcribe-acceptance.py --out "$RUNNER_TEMP/evidence/transcription" > "$RUNNER_TEMP/evidence/transcription.log" 2>&1
+          jq -e '.returncode == 0 and .fresh_transcription == true' "$RUNNER_TEMP/evidence/transcription/transcription-summary.json"
+          codesign --verify --deep --strict --verbose=4 "$app" > "$RUNNER_TEMP/evidence/codesign-after.txt" 2>&1
+          test -z "$(find "$app" \( -type f -o -type d \) -perm +222 -print -quit)"
+          cd "$RUNNER_TEMP/signed-input"
+          shasum -a 256 -c SHA256SUMS.txt
+          echo 'Exact signed native runtime: audio, fresh local transcription, immutable app seal and package SHA256 passed.'
+      - name: Upload bounded runtime acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: CivicCast-Brief-${{ inputs.source_tag }}-signed-runtime-${{ inputs.signing_run_id }}
+          path: ${{ runner.temp }}/evidence/
+          if-no-files-found: error
+          retention-days: 60
