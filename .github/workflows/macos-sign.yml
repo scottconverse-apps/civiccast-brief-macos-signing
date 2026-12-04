@@ -1,0 +1,91 @@
+name: CivicCast Brief macOS package signing
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Public CivicCast Brief source tag
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - name: Validate required signing secrets
+        env:
+          MACOS_CERT_APP_P12_BASE64: ${{ secrets.MACOS_CERT_APP_P12_BASE64 }}
+          MACOS_CERT_INSTALLER_P12_BASE64: ${{ secrets.MACOS_CERT_INSTALLER_P12_BASE64 }}
+          MACOS_CERT_P12_PASSWORD: ${{ secrets.MACOS_CERT_P12_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          set -eu
+          for name in MACOS_CERT_APP_P12_BASE64 MACOS_CERT_INSTALLER_P12_BASE64 MACOS_CERT_P12_PASSWORD APPLE_TEAM_ID APPLE_API_KEY_P8_BASE64 APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
+            test -n "${!name}" || { echo "ERROR: required organization secret $name is empty" >&2; exit 1; }
+          done
+      - name: Checkout signing repo
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Checkout tagged CivicCast Brief source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: scottconverse/civiccast-brief
+          ref: refs/tags/${{ inputs.tag }}
+          path: source
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: astral-sh/setup-uv@v5
+      - name: Build, sign, notarize, and staple package
+        env:
+          SOURCE_TAG: ${{ inputs.tag }}
+          SOURCE_DIR: source
+          SIGNED_DIR: ${{ runner.temp }}/signed
+          MACOS_CERT_APP_P12_BASE64: ${{ secrets.MACOS_CERT_APP_P12_BASE64 }}
+          MACOS_CERT_INSTALLER_P12_BASE64: ${{ secrets.MACOS_CERT_INSTALLER_P12_BASE64 }}
+          MACOS_CERT_P12_PASSWORD: ${{ secrets.MACOS_CERT_P12_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: bash sign-macos.sh
+      - name: Verify installed signed native app
+        run: |
+          set -euo pipefail
+          pkg=$(find "$RUNNER_TEMP/signed" -maxdepth 1 -name '*.pkg' -type f)
+          test -n "$pkg"
+          sudo installer -pkg "$pkg" -target / > "$RUNNER_TEMP/signing-evidence/install.log" 2>&1
+          export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
+          unset PYTHONPATH PYTHONHOME VIRTUAL_ENV
+          export PATH="/Applications/CivicCast Brief.app/Contents/Resources/tools:$PATH"
+          py='/Applications/CivicCast Brief.app/Contents/Resources/runtime/bin/python3.12'
+          "$py" source/ops/native/launch-acceptance.py --out "$RUNNER_TEMP/signing-evidence/installed-launch"
+          codesign --verify --deep --strict --verbose=4 '/Applications/CivicCast Brief.app'
+          cd "$RUNNER_TEMP/signed"
+          shasum -a 256 -c SHA256SUMS.txt
+      - name: Upload signed package
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: CivicCast-Brief-${{ inputs.tag }}-arm64-signed
+          path: |
+            ${{ runner.temp }}/signed/*.pkg
+            ${{ runner.temp }}/signed/SHA256SUMS.txt
+            ${{ runner.temp }}/signed/BUILD-PROVENANCE.json
+          if-no-files-found: error
+          retention-days: 60
+      - name: Upload signing and installation evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: CivicCast-Brief-${{ inputs.tag }}-signing-evidence
+          path: ${{ runner.temp }}/signing-evidence/
+          if-no-files-found: warn
+          retention-days: 60
+      - name: Remove temporary credentials and restore Keychain search list
+        if: always()
+        run: |
+          if [ -f cleanup-macos.sh ]; then bash cleanup-macos.sh; fi
